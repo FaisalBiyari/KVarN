@@ -33,6 +33,8 @@ from vllm.v1.kv_cache_interface import (
     MLAAttentionSpec,
     get_reusable_prefix_length,
     is_mamba_prefill_checkpoint_valid,
+    TQFullAttentionSpec,
+    TQSlidingWindowSpec,
 )
 from vllm.v1.request import Request, RequestStatus
 

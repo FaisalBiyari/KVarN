@@ -163,6 +163,7 @@ def _get_backend_priorities(
                 AttentionBackendEnum.TRITON_ATTN,
                 AttentionBackendEnum.FLEX_ATTENTION,
                 AttentionBackendEnum.TURBOQUANT,
+                AttentionBackendEnum.KVARN,
             ]
         else:
             return [
@@ -176,6 +177,7 @@ def _get_backend_priorities(
                 AttentionBackendEnum.TRITON_ATTN,
                 AttentionBackendEnum.FLEX_ATTENTION,
                 AttentionBackendEnum.TURBOQUANT,
+                AttentionBackendEnum.KVARN,
             ]
 
 
@@ -406,6 +408,12 @@ class CudaPlatformBase(Platform):
                 "setting in %%USERPROFILE%%\\.wslconfig and run "
                 "`wsl --shutdown`."
             )
+
+        # lab-adaptation-2: KVarN pool/skip-layers gate factored verbatim to
+        # platforms/kvarn_gate.py so RocmPlatform reuses it; behavior unchanged.
+        from vllm.platforms.kvarn_gate import kvarn_cache_gate
+
+        kvarn_cache_gate(cls, vllm_config)
 
     @classmethod
     def get_current_memory_usage(

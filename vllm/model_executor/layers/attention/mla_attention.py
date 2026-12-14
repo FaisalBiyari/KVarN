@@ -1010,6 +1010,19 @@ class MLAAttention(nn.Module, AttentionLayerBase):
         q_dcp_replicated: torch.Tensor | None = None,
         mqa_q_prepared: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        # LOCAL ACCURACY PROBE (env KVARN_MLA_BITS): round-trip the MLA latent
+        # through the FULL KVarN recipe (Hadamard -> Sinkhorn -> asymmetric RTN
+        # -> dequant -> invert). Applied HERE (before do_kv_cache_update) so the
+        # lossy latent is what gets cached -> all attention (prefill + decode,
+        # past + current) sees KVarN-quantized values. No-op unless the env set.
+        from vllm.model_executor.layers.quantization.kvarn.mla_probe import (
+            kvarn_mla_roundtrip,
+            mla_bits,
+        )
+
+        _kvarn_bits = mla_bits()
+        if _kvarn_bits:
+            kv_c_normed = kvarn_mla_roundtrip(kv_c_normed, _kvarn_bits)
         if self.use_direct_call:
             forward_context: ForwardContext = get_forward_context()
             attn_metadata_raw = forward_context.attn_metadata
@@ -1097,6 +1110,10 @@ class MLAAttention(nn.Module, AttentionLayerBase):
         mqa_q_prepared: torch.Tensor | None = None,
     ) -> torch.Tensor:
         assert output is not None, "Output tensor must be provided."
+
+        # NOTE: the KVarN MLA accuracy probe is applied at the top of forward()
+        # (before do_kv_cache_update) so the cached latent is the lossy one.
+        # It is intentionally NOT re-applied here (would double-quantize).
 
         quant_key = _detect_output_quant_key(
             output, output_scale, output_block_scale, self.num_heads * self.v_head_dim
@@ -1729,11 +1746,27 @@ class MLAAttention(nn.Module, AttentionLayerBase):
         kv_cache_dtype = kv_cache_dtype_str_to_dtype(
             self.kv_cache_dtype, vllm_config.model_config
         )
+        # KVarN-MLA (full method): the cache stores one PACKED int4 TILE record
+        # per block (group tokens): Hadamard+Sinkhorn+per-channel-RTN latent +
+        # per-channel scale/zp + per-token s_row + fp16 rope. head_size =
+        # REC/group (uint8) sizes the paged cache to the compressed tile; block
+        # size is forced to the tile group. Compute uses kv_lora_rank.
+        _kvarn_block_size = vllm_config.cache_config.block_size
+        _kvarn_head_size = self.head_size
+        if str(self.kv_cache_dtype).startswith("kvarn_"):
+            from vllm.v1.attention.backends.mla.triton_mla import (
+                kvarn_mla_tile_layout,
+            )
+            _kvarn_lora = self.head_size - self.qk_rope_head_dim
+            _kvarn_block_size = (
+                64 if str(self.kv_cache_dtype).endswith("_g64") else 128)
+            *_, _kvarn_head_size = kvarn_mla_tile_layout(
+                _kvarn_lora, self.qk_rope_head_dim, _kvarn_block_size, 4)
         common_kwargs = dict(
-            block_size=vllm_config.cache_config.block_size,
+            block_size=_kvarn_block_size,
             num_kv_heads=1,
             max_tp_shards=1,
-            head_size=self.head_size,
+            head_size=_kvarn_head_size,
             dtype=kv_cache_dtype,
             cache_dtype_str=self.kv_cache_dtype,
             kv_quant_mode=get_kv_quant_mode(self.kv_cache_dtype),
@@ -3280,7 +3313,45 @@ class MLACommonBaseImpl(MLAAttentionImpl[A], Generic[A]):
         for chunk in chunked_context.chunks:
             toks = chunk.num_context_tokens
             chunk_block_table = prefill_metadata.block_table[chunk.request_slice]
-            if self.kv_cache_dtype == "fp8_ds_mla":
+            if getattr(self, "_is_kvarn_mla", False):
+                # KVarN-MLA context gather (ported to the 0.35 chunk API): read
+                # each context token from the fp16 tail pool (unflushed block)
+                # or dequant it from the int4 TILE record (flushed block); both
+                # sources are ROTATED -> un-rotate after gather.
+                from vllm.v1.attention.backends.mla.triton_mla import (
+                    _kvarn_mla_gather_dequant_kernel,
+                    kvarn_mla_tile_layout,
+                )
+                assert self._kvarn_bits == 4, "tile gather assumes 4-bit latent"
+                G = self._kvarn_group
+                NB, SC, ZP, SR, RPo, REC, _hs = kvarn_mla_tile_layout(
+                    self.kv_lora_rank, self.qk_rope_head_dim, G, self._kvarn_bits)
+                ws2d = workspace.view(workspace.shape[0], -1)
+                if toks > 0:
+                    if self._kvarn_lat_pool is None:
+                        self._ensure_kvarn_pool(
+                            ws2d.device, kv_c_and_k_pe_cache.shape[0])
+                    b2s = type(self)._kvarn_b2slot_t[ws2d.device]
+                    cache_flat = kv_c_and_k_pe_cache.reshape(-1)
+                    _kvarn_mla_gather_dequant_kernel[(toks,)](
+                        cache_flat, chunk_block_table,
+                        chunk.token_to_seq, chunk.cu_seq_lens, chunk.starts,
+                        b2s, self._kvarn_lat_pool, self._kvarn_rope_pool,
+                        ws2d, chunk_block_table.stride(0), ws2d.stride(0),
+                        self._kvarn_lat_pool.stride(0),
+                        self._kvarn_lat_pool.stride(1),
+                        self._kvarn_rope_pool.stride(0),
+                        self._kvarn_rope_pool.stride(1),
+                        L=self.kv_lora_rank, RP=self.qk_rope_head_dim, G=G,
+                        REC=REC, SC_OFF=SC, ZP_OFF=ZP, SR_OFF=SR, RP_OFF=RPo,
+                        NUM_BLOCKS_LOOKUP=b2s.shape[0],
+                    )
+                    Hb = self._kvarn_hadamard_act(
+                        self.kv_lora_rank, ws2d.device, ws2d.dtype)
+                    lat_view = ws2d[:toks, : self.kv_lora_rank]
+                    lat_view.copy_(
+                        (lat_view.to(Hb.dtype) @ Hb.t()).to(ws2d.dtype))
+            elif self.kv_cache_dtype == "fp8_ds_mla":
                 ops.cp_gather_and_upconvert_fp8_kv_cache(
                     src_cache=kv_c_and_k_pe_cache,
                     dst=workspace[:toks],

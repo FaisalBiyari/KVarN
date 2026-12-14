@@ -601,6 +601,24 @@ class Gemma4Config(VerifyAndUpdateConfig):
 
         max_head_dim = max(head_dims.values())
 
+        _cache_dtype = getattr(vllm_config.cache_config, "cache_dtype", None)
+        if (
+            isinstance(_cache_dtype, str)
+            and _cache_dtype.startswith("kvarn_")
+            and not _cache_dtype.startswith("kvarn_mla")
+        ):
+            # KVarN runs ALL layers itself (per-layer head_size), supports
+            # head_dim <= 512: never auto-force FA4/TRITON/FLASHINFER here.
+            if vllm_config.attention_config.backend is None:
+                from vllm.v1.attention.backends.registry import (
+                    AttentionBackendEnum,
+                )
+                vllm_config.attention_config.backend = AttentionBackendEnum.KVARN
+                logger.info(
+                    "Heterogeneous head dims with KVarN cache dtype: selecting "
+                    "KVARN backend (per-layer quantized attention).")
+            return
+
         if (
             not envs.VLLM_BATCH_INVARIANT
             and is_fa_version_supported(4)

@@ -1,44 +1,117 @@
-<!-- markdownlint-disable MD001 MD041 -->
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/vllm-project/vllm/main/docs/assets/logos/vllm-logo-text-dark.png">
-    <img alt="vLLM" src="https://raw.githubusercontent.com/vllm-project/vllm/main/docs/assets/logos/vllm-logo-text-light.png" width=55%>
-  </picture>
-</p>
+[![Built on vLLM](https://img.shields.io/badge/Built%20on-vLLM%20v0.23.0-30a14e)](https://github.com/vllm-project/vllm)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![arXiv](https://img.shields.io/badge/arXiv-2606.03458-b31b1b.svg)](https://arxiv.org/abs/2606.03458)
+[![hf-space](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Huawei%20CSL-ffc107?color=ffc107&logoColor=white)](https://huggingface.co/huawei-csl)
+[![GitHub stars](https://img.shields.io/github/stars/huawei-csl/KVarN?label=Stars&logo=github&logoColor=white&style=flat-square)](https://github.com/huawei-csl/KVarN/stargazers)
 
-<h3 align="center">
-Easy, fast, and cheap LLM serving for everyone
-</h3>
+
 
 <p align="center">
-| <a href="https://docs.vllm.ai"><b>Documentation</b></a> | <a href="https://blog.vllm.ai/"><b>Blog</b></a> | <a href="https://arxiv.org/abs/2309.06180"><b>Paper</b></a> | <a href="https://x.com/vllm_project"><b>Twitter/X</b></a> | <a href="https://discuss.vllm.ai"><b>User Forum</b></a> | <a href="https://slack.vllm.ai"><b>Developer Slack</b></a> |
+  <img src="imgs/logo_600.png" alt="KVarN" width="640">
 </p>
 
-🔥 We have built a vLLM website to help you get started with vLLM. Please visit [vllm.ai](https://vllm.ai) to learn more.
-For events, please visit [vllm.ai/events](https://vllm.ai/events) to join us.
+> ⚡️ **Built for agentic and long-context workloads.**
+
+> 💡 KVarN delivers **3-5x more KV-cache capacity** and **up to ~1.3x the throughput** of FP16, so you fit far longer contexts and serve more concurrent requests, with **FP16-level accuracy**.
+
+> 🔌 **Calibration-free, plug-and-play with vLLM.** A native vLLM attention backend: add one flag, no model changes, no calibration.
+
+> 🥊 **Up to ~2.4× TurboQuant throughput**, same capacity, **higher accuracy**.
 
 ---
 
-## About
+## Why KVarN (Variance Normalized KV-Cache)?
 
-vLLM is a fast and easy-to-use library for LLM inference and serving.
+> **kvarn** /kvɑːɳ/ &nbsp;·&nbsp; *noun* (Swedish)
+>
+> 1. A grinding apparatus used to reduce substances into smaller particles or
+>    powder, especially grains, seeds, spices, coffee beans, KV-caches.
 
-Originally developed in the [Sky Computing Lab](https://sky.cs.berkeley.edu) at UC Berkeley, vLLM has grown into one of the most active open-source AI projects built and maintained by a diverse community of many dozens of academic institutions and companies from over 2000 contributors.
+KV-cache quantization usually comes with a catch. As the
+[vLLM TurboQuant blog](https://vllm.ai/blog/2026-05-11-turboquant) shows, existing
+methods buy extra KV-cache capacity but **give up throughput** (TurboQuant reports
+**40 to 52% lower throughput** for 2.3-3.7x capacity), and aggressive low-bit
+quantization also tends to **cost accuracy**. Losing both speed *and* quality is
+the main reason KV-cache quantization is rarely turned on in production.
 
-vLLM is fast with:
+**KVarN is built to keep both.** On Qwen3-32B (AIME25, 16K-context burst, TP=2) it
+matches FP16 accuracy and **beats its throughput** while delivering ~4× the KV-cache capacity:
 
-- State-of-the-art serving throughput
-- Efficient management of attention key and value memory with [**PagedAttention**](https://blog.vllm.ai/2023/06/20/vllm.html)
-- Continuous batching of incoming requests, chunked prefill, prefix caching
-- Fast and flexible model execution with piecewise and full CUDA/HIP graphs
-- Quantization: FP8, MXFP8/MXFP4, NVFP4, INT8, INT4, GPTQ/AWQ, GGUF, compressed-tensors, ModelOpt, TorchAO, and [more](https://docs.vllm.ai/en/latest/features/quantization/index.html)
-- Optimized attention kernels including FlashAttention, FlashInfer, TRTLLM-GEN, FlashMLA, and Triton
-- Optimized GEMM/MoE kernels for various precisions using CUTLASS, TRTLLM-GEN, CuTeDSL
-- Speculative decoding including n-gram, suffix, EAGLE, DFlash
-- Automatic kernel generation and graph-level transformations using torch.compile
-- Disaggregated prefill, decode, and encode
+<p align="center">
+  <img src="imgs/pareto_qwen3-32b.png" alt="KVarN vs FP16 vs TurboQuant: accuracy, throughput and capacity" width="660">
+</p>
 
-vLLM is flexible and easy to use with:
+KVarN stays in the upper-right corner the blog's methods can't reach: **FP16-level
+accuracy, FP16-or-better throughput, and several times the context.**
+
+---
+
+## Quickstart
+
+KVarN ships as a vLLM fork. Install it like vLLM, then select the KVarN KV-cache dtype.
+
+```bash
+# 1. Clone
+git clone https://github.com/huawei-csl/KVarN.git
+cd KVarN
+
+# 2. Install (uses the upstream precompiled wheel; KVarN kernels are Triton, JIT-compiled at runtime)
+VLLM_USE_PRECOMPILED=1 pip install -e .
+```
+
+```python
+from vllm import LLM, SamplingParams
+
+llm = LLM(
+    model="Qwen/Qwen3-32B",
+    dtype="float16",                    # KVarN runs in float16
+    kv_cache_dtype="kvarn_k4v2_g128",   # enable KVarN
+    block_size=128,                     # KVarN tile size
+)
+print(llm.generate("Explain KV-cache quantization in one sentence.",
+                    SamplingParams(max_tokens=64))[0].outputs[0].text)
+```
+
+Serving works the same way:
+
+```bash
+vllm serve Qwen/Qwen3-32B --dtype float16 --kv-cache-dtype kvarn_k4v2_g128 --block-size 128
+```
+
+> **Note:** KVarN runs in `float16` compute. One vLLM block is one KVarN tile, so
+> the tile / page size equals `--block-size`. Both **128** (default) and **64** are
+> supported, selected by the matching preset (`kvarn_k4v2_g128` / `kvarn_k4v2_g64`).
+> 128 is the design point; 64 gives finer quantization granularity at the cost of a
+> little KV capacity (more per-tile scale overhead per token), at essentially the
+> same throughput.
+
+> **Tip (capacity):** KVarN realizes its full KV-cache capacity when there is room
+> to amortize a small fixed decode workspace. On multi-GPU or generous
+> `--gpu-memory-utilization` setups this is automatic. On a tight single-GPU budget,
+> vLLM's CUDA-graph memory profiler can over-reserve and shrink the KV pool; set
+> `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0` (and/or raise
+> `--gpu-memory-utilization`) to recover the full capacity.
+
+### MLA models
+
+KVarN also supports **Multi-head Latent Attention (MLA)**. To the best of our knowledge, **KVarN is the first vLLM-compatible sub-8-bit KV-cache quantization method to support MLA-based models**: it quantizes the compressed KV latent to int4. Use the **same** `--kv-cache-dtype` you use on
+dense models; on an MLA model it automatically routes to the MLA latent path (no
+code or env changes), and the fast path is on by default:
+
+```bash
+vllm serve zai-org/GLM-4.7-Flash \
+    --kv-cache-dtype kvarn_k4v2_g128 \
+    --block-size 128 \
+    --tensor-parallel-size 2
+```
+
+**GLM-4.7-Flash, KVarN vs bf16** (TP=2):
+
+| Metric | bf16 | KVarN | KVarN / bf16 |
+| --- | --- | --- | --- |
+| Burst throughput @32K (tok/s) | 401 | 377 | **0.94×** |
+| KV-cache capacity (tokens) | 313K | 865K | **2.77×** |
+| AIME25 accuracy | 53.3% | **53.3%** | parity |
 
 - Seamless integration with popular Hugging Face models
 - High-throughput serving with various decoding algorithms, including *parallel sampling*, *beam search*, and more
@@ -50,62 +123,123 @@ vLLM is flexible and easy to use with:
 - Efficient multi-LoRA support for dense and MoE layers
 - Support for NVIDIA GPUs, AMD GPUs, Intel GPUs, and x86/ARM/PowerPC CPUs. Additionally, diverse hardware plugins such as Google TPUs, Intel Gaudi, IBM Spyre, Huawei Ascend, Rebellions NPU, Apple Silicon, MetaX GPU, Iluvatar CoreX GPU, and more.
 
-vLLM seamlessly supports 200+ model architectures on Hugging Face, including:
+### Hybrid models (Mamba / linear-attention)
 
-- Decoder-only LLMs (e.g., Llama, Qwen, Gemma)
-- Mixture-of-Expert LLMs (e.g., Mixtral, DeepSeek-V3, Qwen-MoE, GPT-OSS)
-- Hybrid attention and state-space models (e.g., Mamba, Qwen3.5)
-- Multi-modal models (e.g., LLaVA, Qwen-VL, Pixtral)
-- Embedding and retrieval models (e.g., E5-Mistral, GTE, ColBERT)
-- Reward and classification models (e.g., Qwen-Math)
+KVarN supports **hybrid models** that interleave linear-attention or Mamba layers
+with standard full-attention layers, such as Qwen3.6-27B. KVarN compresses only the
+full-attention layers (the layers that hold a KV cache); the linear-attention and
+Mamba layers keep their own recurrent state and are left untouched. The fp16 decode
+pool is sized from the full-attention layer count only, so a hybrid model loads with
+the default flags, no manual pool tuning.
 
-Find the full list of supported models [here](https://docs.vllm.ai/en/latest/models/supported_models.html).
+```bash
+vllm serve Qwen/Qwen3.6-27B \
+    --dtype bfloat16 \
+    --kv-cache-dtype kvarn_k4v2_g128 \
+    --block-size 128
+```
 
-## Getting Started
+The KV-cache capacity gain applies to the full-attention layers (where the cache
+lives), so a hybrid model fits far more concurrent context in the same memory at near
+parity accuracy.
 
-Install vLLM with [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`:
+### Speculative decoding (MTP, DFlash, and draft models)
+
+KVarN is compatible with **speculative decoding**, including Multi-Token Prediction
+(MTP). Pass `--speculative-config` exactly as you normally would, alongside the KVarN
+`--kv-cache-dtype`:
 
 ```bash
 uv pip install vllm
 vllm download-kernels  # precompiled kernels for faster startup
 ```
 
-Or [build from source](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/index.html#build-wheel-from-source) for development.
+The speculative verify step attends over the full cached context (KVarN reconstructs
+it from the quantized cache), and a block is committed to the quantized cache only
+once all of its tokens are accepted, so rejected draft tokens never corrupt history.
 
-Visit our [documentation](https://docs.vllm.ai/en/latest/) to learn more.
+> **Note (weight quantization):** KVarN quantizes the KV cache independently of the
+> model weights, so it composes with weight-quantized checkpoints (for example
+> `compressed-tensors` / AWQ INT4) and MTP at the same time. Validated on Qwen3.6-27B
+> in both `bfloat16` and AWQ INT4.
 
-- [Installation](https://docs.vllm.ai/en/latest/getting_started/installation.html)
-- [Quickstart](https://docs.vllm.ai/en/latest/getting_started/quickstart.html)
-- [List of Supported Models](https://docs.vllm.ai/en/latest/models/supported_models.html)
+**DFlash.** KVarN also supports [DFlash](https://github.com/z-lab/dflash), a
+parallel-drafting method whose drafter attends to the cached context with *non-causal*
+(bidirectional) cross-attention. KVarN's backend advertises non-causal support, so the
+drafter reads the quantized cache exactly as the target model does, with no extra flags
+beyond the usual `--speculative-config`:
 
-## Contributing
+```bash
+vllm serve Qwen/Qwen3.6-27B \
+    --dtype bfloat16 \
+    --kv-cache-dtype kvarn_k4v2_g128 \
+    --block-size 128 \
+    --speculative-config '{"method":"dflash","model":"z-lab/Qwen3.6-27B-DFlash","num_speculative_tokens":15}'
+```
 
-We welcome and value any contributions and collaborations.
-Please check out [Contributing to vLLM](https://docs.vllm.ai/en/latest/contributing/index.html) for how to get involved.
+Each drafting step issues a block of query tokens (the bonus token plus the speculative
+tokens) that attend over the *entire* cached context rather than a causal prefix; KVarN
+serves that block against the quantized cache and reconstructs the context the same way
+it does for ordinary decode. As with MTP, a block is committed to the quantized cache
+only once its tokens are accepted, so rejected drafts never corrupt history.
+
+---
+
+## How does KVarN work?
+
+<p align="center">
+  <img src="imgs/kvarn_pipeline.gif" alt="KVarN pipeline: Cache, Rotated Cache, Normalized Cache, Quantized Cache" width="760">
+</p>
+
+KVarN quantizes the KV cache one fixed-size token tile at a time, walking each tile
+through the four stages above:
+
+1. **Cache**: the raw fp16 KV tile (channels × tokens), straight from attention.
+
+2. **Rotated Cache**: a **Hadamard rotation** along the channel dimension mixes
+   channels so that per-channel outliers are spread out, making the tile easier to
+   quantize. The rotation is orthonormal, so attention scores are preserved.
+
+3. **Normalized Cache**: **iterative variance normalization** (Sinkhorn-like)
+   alternates column- and row-wise standard-deviation normalization in log space,
+   equalizing variance across the tile and shrinking quantization error before any
+   rounding happens.
+
+4. **Quantized Cache**: **asymmetric round-to-nearest** at low bit-width, with the
+   scales folded back in at read time (keys per channel, values per token).
+
+The shipped preset spends **more bits on keys than values** (`kvarn_k4v2_g128`:
+4-bit keys, 2-bit values). We chose to release this configuration because it meets
+the strictest accuracy bar, matching FP16, that the most demanding production
+deployments and vLLM require, while still delivering throughput above FP16.
+
+---
 
 ## Citation
 
-If you use vLLM for your research, please cite our [paper](https://arxiv.org/abs/2309.06180):
+KVarN is the official vLLM implementation of our paper:
+
+> 📄 *KVarN: Variance-Normalized KV-Cache Quantization Mitigates Error Accumulation
+> in Reasoning Tasks* ([arXiv:2606.03458](https://arxiv.org/abs/2606.03458))
+
+If you use KVarN, please cite:
 
 ```bibtex
-@inproceedings{kwon2023efficient,
-  title={Efficient Memory Management for Large Language Model Serving with PagedAttention},
-  author={Woosuk Kwon and Zhuohan Li and Siyuan Zhuang and Ying Sheng and Lianmin Zheng and Cody Hao Yu and Joseph E. Gonzalez and Hao Zhang and Ion Stoica},
-  booktitle={Proceedings of the ACM SIGOPS 29th Symposium on Operating Systems Principles},
-  year={2023}
+@misc{muller2026kvarn,
+      title={KVarN: Variance-Normalized KV-Cache Quantization Mitigates Error Accumulation in Reasoning Tasks}, 
+      author={Lorenz K. Muller and Philippe Bich and Chiara Boretti and Hyun-Min Chang and Jiawei Zhuang and Lukas Cavigelli},
+      year={2026},
+      eprint={2606.03458},
+      archivePrefix={arXiv},
+      primaryClass={cs.LG},
+      url={http://arxiv.org/abs/2606.03458}
 }
 ```
 
-## Contact Us
+---
 
-<!-- --8<-- [start:contact-us] -->
-- For technical questions and feature requests, please use GitHub [Issues](https://github.com/vllm-project/vllm/issues)
-- For discussing with fellow users, please use the [vLLM Forum](https://discuss.vllm.ai)
-- For coordinating contributions and development, please use [Slack](https://slack.vllm.ai)
-- For security disclosures, please use GitHub's [Security Advisories](https://github.com/vllm-project/vllm/security/advisories) feature
-- For collaborations and partnerships, please contact us at [collaboration@vllm.ai](mailto:collaboration@vllm.ai)
-<!-- --8<-- [end:contact-us] -->
+## License and attribution
 
-## Media Kit
-
-- If you wish to use vLLM's logo, please refer to [our media kit repo](https://github.com/vllm-project/media-kit)
+KVarN is built on [vLLM](https://github.com/vllm-project/vllm) (v0.23.0) and is
+released under the Apache 2.0 License. The original vLLM README is preserved as
+[`README_vLLM.md`](README_vLLM.md).

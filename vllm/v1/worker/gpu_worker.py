@@ -802,6 +802,25 @@ class Worker(WorkerBase):
         ):
             self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
 
+            # KVarN: materialize ALL lazy per-layer state (tail pools, decode
+            # scratch, JIT) INSIDE the measured profiling window; otherwise the
+            # first real request pays them and the CUDA-graph estimate
+            # double-counts (KVarN issue #10, AMD-critical on 32G cards).
+            _cache_dtype = self.cache_config.cache_dtype
+            if (
+                isinstance(_cache_dtype, str)
+                and _cache_dtype.startswith("kvarn_")
+                and not _cache_dtype.startswith("kvarn_mla")
+                and not getattr(self.vllm_config.model_config, "use_mla", False)
+            ):
+                from vllm.v1.attention.backends.kvarn_attn import (
+                    KVarNAttentionImpl,
+                )
+
+                for impl in KVarNAttentionImpl._all_impls:
+                    impl._ensure_pool(self.device)
+                torch.cuda.synchronize(self.device)
+
         # Profile CUDA graph memory if graphs will be captured. The runner
         # decides itself, since encoder graphs don't depend on cudagraph_mode.
         # ROCm is included: #44825 moved the profiler to
@@ -849,6 +868,12 @@ class Worker(WorkerBase):
             - profile_result.non_kv_cache_memory
             - cudagraph_memory_estimate
         )
+
+        # KVarN's fp16 tail pools (and the rest of its lazy state) are now
+        # materialized INSIDE the profiling window above, so their memory is
+        # measured for real and already part of non_kv_cache_memory — no
+        # arithmetic reservation needed here (the old explicit pool_bytes
+        # subtraction would double-count it).
 
         unrequested_memory = self.init_snapshot.free_memory - self.requested_memory
         logger.debug(
